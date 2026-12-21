@@ -21,7 +21,9 @@ export interface SnyderApiOptions {
   baseUrl?: string;
   /** Timeout per request dalam ms (default 30000). */
   timeoutMs?: number;
-  /** Header tambahan (mis. Authorization saat API key ditambahkan nanti). */
+  /** API key opsional; dikirim sebagai header X-API-Key agar kuota lebih tinggi. */
+  apiKey?: string;
+  /** Header tambahan (mis. Authorization khusus). */
   headers?: Record<string, string>;
   /** Implementasi fetch kustom (berguna untuk test atau runtime non-browser). */
   fetch?: typeof fetch;
@@ -56,6 +58,8 @@ export interface EpisodeParams {
 
 export interface ServerParams {
   id: string;
+  /** Episode pemilik serverId; bila diisi, SDK bisa memuat ulang episode saat resolve gagal. */
+  episodeId?: string;
 }
 
 const PROVIDER_ALIASES: Record<string, ProviderKey> = {
@@ -97,13 +101,19 @@ function readRetryAfter(response: Response): number | undefined {
 export class SnyderApi {
   readonly baseUrl: string;
   readonly timeoutMs: number;
+  readonly apiKey?: string;
   private readonly defaultHeaders: Record<string, string>;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: SnyderApiOptions = {}) {
     this.baseUrl = (options.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.timeoutMs = options.timeoutMs ?? 30000;
-    this.defaultHeaders = { Accept: 'application/json', ...(options.headers ?? {}) };
+    this.apiKey = options.apiKey?.trim() || undefined;
+    this.defaultHeaders = {
+      Accept: 'application/json',
+      ...(this.apiKey ? { 'X-API-Key': this.apiKey } : {}),
+      ...(options.headers ?? {})
+    };
     const impl = options.fetch ?? globalThis.fetch;
     if (typeof impl !== 'function') {
       throw new SnyderApiError('ENVIRONMENT_ERROR', 'fetch tidak tersedia; teruskan opsi fetch.');
@@ -263,12 +273,42 @@ export class SnyderApi {
   }
 
   async server(provider: ProviderAlias, params: ServerParams, options: RequestOptions = {}): Promise<ServerData> {
+    // serverId bersifat sesi sementara; bila gagal, muat ulang episode sekali
+    // agar nonce/session baru terbentuk lalu ulangi resolve server.
+    try {
+      return await this.resolveServer(provider, params, options);
+    } catch (error) {
+      const retryable =
+        error instanceof SnyderApiError &&
+        !error.isRateLimited &&
+        (error.isUpstreamError ||
+          error.code === 'NONCE_FAILED' ||
+          error.httpStatus === 404 ||
+          error.httpStatus === 0);
+      if (!retryable) throw error;
+
+      await this.episode(provider, { id: params.episodeId ?? params.id }, options);
+      return this.resolveServer(provider, params, options);
+    }
+  }
+
+  private async resolveServer(
+    provider: ProviderAlias,
+    params: ServerParams,
+    options: RequestOptions
+  ): Promise<ServerData> {
     return this.data(
       await this.request<ServerData>(provider, 'server', { id: params.id }, {
         cache: 'no-store',
         ...options
       })
     );
+  }
+
+  /** Status API key yang dipakai (atau info anonim). */
+  async keyStatus(options: RequestOptions = {}): Promise<Record<string, unknown>> {
+    const envelope = await this.send<Record<string, unknown>>(`${this.baseUrl}/api/keys/me`, options);
+    return envelope.data;
   }
 
   async batch(provider: ProviderAlias, params: { id: string }, options: RequestOptions = {}): Promise<unknown> {

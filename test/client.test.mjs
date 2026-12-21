@@ -168,3 +168,66 @@ test('getFriendlyErrorMessage memberi pesan Indonesia', () => {
   assert.match(getFriendlyErrorMessage(new TypeError('x')), /Tidak dapat terhubung/);
   assert.equal(getFriendlyErrorMessage(new SnyderApiError('KODE_BARU', 'pesan asli')), 'pesan asli');
 });
+
+test('apiKey dikirim sebagai header X-API-Key (dan keyStatus memakai endpoint /api/keys/me)', async () => {
+  const { fetch: fetchImpl, calls } = mockFetch((url) => {
+    if (url.endsWith('/api/keys/me')) {
+      return json({ ok: true, data: { authenticated: true, tier: 'free' }, error: null, meta: {} });
+    }
+    return json({ ok: true, data: {}, error: null, meta: {} });
+  });
+  const api = new SnyderApi({ baseUrl: 'https://api.test', apiKey: 'sk_abc123', fetch: fetchImpl });
+
+  assert.equal(calls.length, 0);
+  await api.home('anime');
+  assert.equal(calls[0].init.headers['X-API-Key'], 'sk_abc123');
+
+  const status = await api.keyStatus();
+  assert.equal(calls[1].url, 'https://api.test/api/keys/me');
+  assert.equal(status.tier, 'free');
+
+  // Tanpa apiKey: header tidak dikirim.
+  const plain = new SnyderApi({ baseUrl: 'https://api.test', fetch: fetchImpl });
+  await plain.home('anime');
+  assert.equal(calls[2].init.headers['X-API-Key'], undefined);
+});
+
+test('server() memuat ulang episode lalu retry sekali saat resolve gagal', async () => {
+  let serverCalls = 0;
+  const { fetch: fetchImpl, calls } = mockFetch((url) => {
+    if (url.includes('/episode')) {
+      return json({ ok: true, data: { details: { title: 'Ep 12' } }, error: null, meta: {} });
+    }
+    serverCalls += 1;
+    if (serverCalls === 1) {
+      return json(
+        { ok: false, data: null, error: { code: 'UPSTREAM_ERROR', message: 'nonce kedaluwarsa' }, meta: {} },
+        502
+      );
+    }
+    return json({ ok: true, data: { url: 'https://player.test/e/12' }, error: null, meta: {} });
+  });
+
+  const api = new SnyderApi({ baseUrl: 'https://api.test', fetch: fetchImpl });
+  const result = await api.server('anime', { id: 'srv-12', episodeId: 'ep-12' });
+  assert.equal(result.url, 'https://player.test/e/12');
+  assert.equal(serverCalls, 2);
+  assert.ok(calls.some((call) => call.url.includes('/episode?id=ep-12')));
+});
+
+test('server() tidak retry saat kena rate limit', async () => {
+  let calls = 0;
+  const { fetch: fetchImpl } = mockFetch(() => {
+    calls += 1;
+    return json(
+      { ok: false, data: null, error: { code: 'RATE_LIMITED', message: 'penuh' }, meta: {} },
+      429,
+      { 'retry-after': '10' }
+    );
+  });
+  const api = new SnyderApi({ baseUrl: 'https://api.test', fetch: fetchImpl });
+  await assert.rejects(api.server('anime', { id: 'srv-1', episodeId: 'ep-1' }), (error) =>
+    isSnyderApiError(error) && error.code === 'RATE_LIMITED'
+  );
+  assert.equal(calls, 1);
+});

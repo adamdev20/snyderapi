@@ -55,12 +55,15 @@ try {
 | --- | --- | --- |
 | `baseUrl` | `https://apiv2.adamsnyder.my.id` | Base URL API |
 | `timeoutMs` | `30000` | Timeout per request |
+| `apiKey` | - | API key opsional; dikirim sebagai header `X-API-Key` agar kuota lebih tinggi |
 | `headers` | `{ Accept: 'application/json' }` | Header tambahan |
 | `fetch` | `globalThis.fetch` | Implementasi fetch kustom |
 
 ## Method
 
-`providers`, `health`, `home`, `ongoing`, `completed`, `schedule`, `search`, `list`, `genres`, `genre`, `detail`, `episode`, `server`, `batch`, `proxyUrl`, dan `request()` generik.
+`providers`, `health`, `keyStatus`, `home`, `ongoing`, `completed`, `schedule`, `search`, `list`, `genres`, `genre`, `detail`, `episode`, `server`, `batch`, `proxyUrl`, dan `request()` generik.
+
+`server()` menerima `{ id, episodeId? }`; bila `episodeId` diisi dan resolve server gagal (nonce/sesi sementara), SDK memuat ulang episode lalu mencoba sekali lagi.
 
 ## Development
 
